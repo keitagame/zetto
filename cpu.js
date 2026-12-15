@@ -126,9 +126,7 @@ class cpu {
         return (this.dp + this.fetch8()) & 0xffff;
     }
 
-    addrDpX() {
-        return (this.dp + this.fetch8() + this.x) & 0xffff;
-    }
+    
 
     addrAbs() {
         return (this.dbr << 16) | this.fetch16();
@@ -292,20 +290,36 @@ class cpu {
         }
         return (this.dp + this.fetch8() + this.y) & 0xffff;
     }
-    addrDpY() {
-        return (this.dp + this.fetch8() + this.y) & 0xffff;
-    }
 
     addrDpInd() {
-        const dpAddr = (this.dp + this.fetch8()) & 0xffff;
+        const off = this.fetch8();
+        const dpAddr = (this.dp + off) & 0xffff;
+        const nextAddr = (this.e && (this.dp & 0xff) === 0)
+            ? (this.dp | ((off + 1) & 0xff))
+            : ((dpAddr + 1) & 0xffff);
         const low = this.bus.read(dpAddr);
-        const high = this.bus.read((dpAddr + 1) & 0xffff);
+        const high = this.bus.read(nextAddr);
         return (this.dbr << 16) | (high << 8) | low;
     }
 
     addrDpIndY() {
         return (this.addrDpInd() + this.y) & 0xffffff;
     }
+
+    addrDpXInd() {
+        const off = (this.fetch8() + this.x) & 0xff;
+        const dpAddr = (this.e && (this.dp & 0xff) === 0)
+            ? (this.dp | off)
+            : ((this.dp + off) & 0xffff);
+        const nextAddr = (this.e && (this.dp & 0xff) === 0)
+            ? (this.dp | ((off + 1) & 0xff))
+            : ((dpAddr + 1) & 0xffff);
+        const low = this.bus.read(dpAddr);
+        const high = this.bus.read(nextAddr);
+        return (this.dbr << 16) | (high << 8) | low;
+    }
+
+    
 
     addrSr() {
         return (this.sp + this.fetch8()) & 0xffff;

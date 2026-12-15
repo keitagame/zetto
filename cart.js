@@ -162,7 +162,9 @@ class cart {
             if (addr >= 0x8000) return -1;
             const b = bank & 0x7f;
             if (b < 0x70) return -1;
+            //if (bank >= 0x80 && this.rom.length >= 0x200000) return -1;
             if (bank < 0x80 && !this.sramLowBanks) return -1; 
+            //if (this.rom.length >= 0x200000 && b >= 0x78) return -1;
             return (((bank & 0x0f) << 15) | addr) & this.sramMask;
         }
         

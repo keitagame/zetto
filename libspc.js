@@ -25,6 +25,22 @@ const SMOOTH_CONFIG = {
   // 出力側 32kHz→AudioContext レート変換のsincタップ数
   resampleTaps: 16,
 
+  // --- クリックノイズ対策 ----------------------------------------------------
+  // DSPボイス段: 「ブチッ」の元になる不連続点を、コサインスロープで滑らかに繋ぐ。
+  //   ・発音中のボイスへの再KON / サンプル終端(ENDフラグ)・ソフトリセットによる即ミュート
+  //   ・GAIN直値モードでの音量の急変
+  //   ・VOL / MVOL / EVOL / EFB レジスタの急変、FLGミュート
+  // hardwareAccurate=true のときは無効 (実機の段差をそのまま出す)。
+  declick: true,
+  declickSamples: 64,      // 不連続点を繋ぐ長さ (32kHzで64サンプル = 2ms)
+  paramSlew: 2,            // VOL/MVOL/EVOL/EFB の1サンプルあたり最大変化量 (127幅でも64サンプル = 2ms)
+  muteRampSamples: 64,     // FLGミュートのフェード長
+  // 出力段: 曲ロード / シーク / 停止の継ぎ目を滑らかに繋ぐ時間 (ms)
+  outDeclickMs: 8,
+  // リミッタ: 先読みサンプル数。ゲイン変化をこの長さのスロープにして歪み・パチパチを防ぐ (0で従来方式)
+  limiterLookahead: 48,
+  limiterReleaseCoef: 0.0006,  // 先読みリミッタの回復速度 (1サンプルあたり。小さいほどゆっくり)
+
   // --- 重厚感 (Heft) ---------------------------------------------------------
   // 低域の厚み・倍音・コンプによる密度感をまとめて足す。false で従来どおりの音。
   heft: false,
@@ -918,6 +934,17 @@ const DSP_COUNTER_PERIOD = 0x7800; // 2048 * 5 * 3
 const DSP_GAUSS = new Int16Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 15, 16, 16, 17, 17, 18, 19, 19, 20, 20, 21, 21, 22, 23, 23, 24, 24, 25, 26, 27, 27, 28, 29, 29, 30, 31, 32, 32, 33, 34, 35, 36, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 58, 59, 60, 61, 62, 64, 65, 66, 67, 69, 70, 71, 73, 74, 76, 77, 78, 80, 81, 83, 84, 86, 87, 89, 90, 92, 94, 95, 97, 99, 100, 102, 104, 106, 107, 109, 111, 113, 115, 117, 118, 120, 122, 124, 126, 128, 130, 132, 134, 137, 139, 141, 143, 145, 147, 150, 152, 154, 156, 159, 161, 163, 166, 168, 171, 173, 175, 178, 180, 183, 186, 188, 191, 193, 196, 199, 201, 204, 207, 210, 212, 215, 218, 221, 224, 227, 230, 233, 236, 239, 242, 245, 248, 251, 254, 257, 260, 263, 267, 270, 273, 276, 280, 283, 286, 290, 293, 297, 300, 304, 307, 311, 314, 318, 321, 325, 328, 332, 336, 339, 343, 347, 351, 354, 358, 362, 366, 370, 374, 378, 381, 385, 389, 393, 397, 401, 405, 410, 414, 418, 422, 426, 430, 434, 439, 443, 447, 451, 456, 460, 464, 469, 473, 477, 482, 486, 491, 495, 499, 504, 508, 513, 517, 522, 527, 531, 536, 540, 545, 550, 554, 559, 563, 568, 573, 577, 582, 587, 592, 596, 601, 606, 611, 615, 620, 625, 630, 635, 640, 644, 649, 654, 659, 664, 669, 674, 678, 683, 688, 693, 698, 703, 708, 713, 718, 723, 728, 732, 737, 742, 747, 752, 757, 762, 767, 772, 777, 782, 787, 792, 797, 802, 806, 811, 816, 821, 826, 831, 836, 841, 846, 851, 855, 860, 865, 870, 875, 880, 884, 889, 894, 899, 904, 908, 913, 918, 923, 927, 932, 937, 941, 946, 951, 955, 960, 965, 969, 974, 978, 983, 988, 992, 997, 1001, 1005, 1010, 1014, 1019, 1023, 1027, 1032, 1036, 1040, 1045, 1049, 1053, 1057, 1061, 1066, 1070, 1074, 1078, 1082, 1086, 1090, 1094, 1098, 1102, 1106, 1109, 1113, 1117, 1121, 1125, 1128, 1132, 1136, 1139, 1143, 1146, 1150, 1153, 1157, 1160, 1164, 1167, 1170, 1174, 1177, 1180, 1183, 1186, 1190, 1193, 1196, 1199, 1202, 1205, 1207, 1210, 1213, 1216, 1219, 1221, 1224, 1227, 1229, 1232, 1234, 1237, 1239, 1241, 1244, 1246, 1248, 1251, 1253, 1255, 1257, 1259, 1261, 1263, 1265, 1267, 1269, 1270, 1272, 1274, 1275, 1277, 1279, 1280, 1282, 1283, 1284, 1286, 1287, 1288, 1290, 1291, 1292, 1293, 1294, 1295, 1296, 1297, 1297, 1298, 1299, 1300, 1300, 1301, 1302, 1302, 1303, 1303, 1303, 1304, 1304, 1304, 1304, 1304, 1305, 1305]);
 
 const ENV_RELEASE = 0, ENV_ATTACK = 1, ENV_DECAY = 2, ENV_SUSTAIN = 3;
+
+// ---- declick 用定数 ----
+const DECLICK_N = Math.max(8, SMOOTH_CONFIG.declickSamples | 0);
+const DECLICK_W = new Float64Array(DECLICK_N);       // 1 → 0 へ落ちるコサインスロープ
+for (let k = 0; k < DECLICK_N; k++) DECLICK_W[k] = 0.5 * (1 + Math.cos(Math.PI * k / DECLICK_N));
+const PARAM_SLEW = Math.max(1, SMOOTH_CONFIG.paramSlew | 0);
+const MUTE_STEP = 1 / Math.max(1, SMOOTH_CONFIG.muteRampSamples | 0);
+function slewTo(cur, target, step) {
+  const d = target - cur;
+  return d > step ? cur + step : d < -step ? cur - step : target;
+}
 const ENV_NAMES = ['release', 'attack', 'decay', 'sustain'];
 
 class DSPVoice {
@@ -948,6 +975,12 @@ class DSPVoice {
     this._end = 0; this._looped = 0;
     // UI用 (15bitスケールの直近出力)
     this.outSample = 0;
+    // declick: 平滑化済みボリューム / 不連続点のオフセット減衰
+    this.volS = new Int32Array(2);
+    this._dcOff = 0; this._dcK = DECLICK_N;
+    this._dcKind = 0;   // 0:なし 1:直前の値を保持して繋ぐ 2:ゲイン段差分だけ繋ぐ
+    this._dcStep = 0;   // kind=2 のときのエンベロープ変化量
+    this._mixPrev = 0;
   }
   get envLevel() { return this.envelope; }
   get envMode() {
@@ -977,7 +1010,26 @@ class DSP {
     this.echoIn = new Int32Array(2);  // FIR出力
     this.fir = new Int32Array(8);
     this.hist = [new Int32Array(8), new Int32Array(8)];
+    // declick: 平滑化済みの出力側パラメータ
+    this.mvS = new Int32Array(2);
+    this.evS = new Int32Array(2);
+    this.efbS = 0;
+    this.muteGain = 1;
+    this.latchMix = 0;
+    this._dcOn = true;
     this.reset();
+  }
+
+  // 平滑化状態を現在のレジスタ値へ即座に合わせる (リセット/ダンプ復元直後用)
+  _snapSmoothers() {
+    for (let c = 0; c < 2; c++) { this.mvS[c] = this.mvVol[c]; this.evS[c] = this.evVol[c]; }
+    this.efbS = this.echoFeedback;
+    this.muteGain = this.mute ? 0 : 1;
+    for (const v of this.voices) {
+      v.volS[0] = v.volume[0]; v.volS[1] = v.volume[1];
+      v._dcOff = 0; v._dcK = DECLICK_N; v._dcKind = 0; v._dcStep = 0; v._mixPrev = 0;
+    }
+    this.latchMix = 0;
   }
 
   // 電源投入相当の初期化 (レジスタ/内部状態を全て既定値へ)
@@ -1008,6 +1060,7 @@ class DSP {
       v.outSample = 0;
     }
     this.qHead = this.qTail = this.outCount = 0;
+    this._snapSmoothers();
   }
 
   // ---- レジスタアクセス (CPU側 $F3) -------------------------------------
@@ -1088,6 +1141,7 @@ class DSP {
       return;
     }
     let rate;
+    let direct = false;   // GAIN直値モードか (declick用)
     let envelopeData = v.adsr1;
     const adsr0 = this.latchAdsr0;
     if (adsr0 & 0x80) { // ADSR
@@ -1106,6 +1160,7 @@ class DSP {
       if (mode < 4) { // direct
         envelope = envelopeData << 4;
         rate = 31;
+        direct = true;
       } else {
         rate = envelopeData & 0x1f;
         if (mode === 4) {          // linear decrease
@@ -1127,7 +1182,14 @@ class DSP {
       envelope = envelope < 0 ? 0 : 0x7ff;
       if (v.envelopeMode === ENV_ATTACK) v.envelopeMode = ENV_DECAY;
     }
-    if (this.counterPoll(rate)) v.envelope = envelope;
+    if (this.counterPoll(rate)) {
+      if (direct && this._dcOn && v.envelope !== 0 && envelope !== v.envelope) {
+        // 鳴っている最中のGAIN直値変更: 音量の段差分だけを次サンプルで滑らかに繋ぐ
+        if (v._dcKind !== 1) v._dcKind = 2;
+        v._dcStep += envelope - v.envelope;
+      }
+      v.envelope = envelope;
+    }
   }
 
   // ---- Gauss補間 / BRR ---------------------------------------------------
@@ -1191,8 +1253,18 @@ brrDecode(v) {
     }
   }
   // ---- ボイスパイプライン ------------------------------------------------
+  // ボイス音量レジスタの急変を数サンプルのスロープにする (無音中は即座に追従)
+  slewVol(v) {
+    if (!this._dcOn || (v.envelope === 0 && v._dcK >= DECLICK_N)) {
+      v.volS[0] = v.volume[0]; v.volS[1] = v.volume[1];
+      return;
+    }
+    v.volS[0] = slewTo(v.volS[0], v.volume[0], PARAM_SLEW);
+    v.volS[1] = slewTo(v.volS[1], v.volume[1], PARAM_SLEW);
+  }
+
   voiceOutput(v, ch) {
-    const amp = (this.latchOutput * v.volume[ch]) >> 7;
+    const amp = (this.latchMix * v.volS[ch]) >> 7;
     let t = this.mvOut[ch] + amp;
     if (t > 32767) t = 32767; else if (t < -32768) t = -32768;
     this.mvOut[ch] = t;
@@ -1240,6 +1312,8 @@ brrDecode(v) {
         v.buffer.fill(0);
         v.bufferOffset = 0;
         this._brrHeader = 0; // このサンプルではヘッダ無視
+        // 発音中だった音はここで途切れる。段差にならないよう直前の値から繋ぐ
+        v._dcKind = 1;
       }
       // KON中はエンベロープを動かさない
       v.envelope = 0;
@@ -1260,8 +1334,29 @@ brrDecode(v) {
     v.envx = v.envelope >> 4;
     v.outSample = this.latchOutput >> 1;
 
+    // ---- declick: ミキサへ渡す値 (OUTX / ピッチモジュレーションは latchOutput のまま) ----
+    let mix = this.latchOutput;
+    if (this._dcOn) {
+      const kind = v._dcKind;
+      if (kind !== 0) {
+        if (kind === 1) {
+          v._dcOff = v._mixPrev - mix;   // 直前の値を保持 → コサインで本来の値へ
+        } else {
+          const cur = v._dcK < DECLICK_N ? v._dcOff * DECLICK_W[v._dcK] : 0;
+          v._dcOff = cur - (output * v._dcStep) / 2048;   // 旧ゲインのまま続けた場合との差
+        }
+        v._dcKind = 0; v._dcStep = 0; v._dcK = 0;
+      }
+      if (v._dcK < DECLICK_N) mix += v._dcOff * DECLICK_W[v._dcK++];
+      v._mixPrev = mix;
+    } else {
+      v._dcKind = 0; v._dcStep = 0;
+    }
+    this.latchMix = mix;
+
     // サンプル終端 / ソフトリセットで即無音
     if (this.softReset || (this._brrHeader & 3) === 1) {
+      if (v.envelope !== 0) v._dcKind = 1;   // 次サンプルで段差が出る → 繋ぐ
       v.envelopeMode = ENV_RELEASE;
       v.envelope = 0;
     }
@@ -1292,6 +1387,7 @@ brrDecode(v) {
     }
     v.gaussianOffset = (v.gaussianOffset & 0x3fff) + this.latchPitch;
     if (v.gaussianOffset > 0x7fff) v.gaussianOffset = 0x7fff;
+    this.slewVol(v);
     this.voiceOutput(v, 0);
   }
 
@@ -1321,8 +1417,8 @@ brrDecode(v) {
   }
 
   echoOutput(ch) {
-    const m = (((this.mvOut[ch] * this.mvVol[ch]) >> 7) << 16) >> 16;
-    const e = (((this.echoIn[ch] * this.evVol[ch]) >> 7) << 16) >> 16;
+    const m = (((this.mvOut[ch] * this.mvS[ch]) >> 7) << 16) >> 16;
+    const e = (((this.echoIn[ch] * this.evS[ch]) >> 7) << 16) >> 16;
     let t = m + e;
     if (t > 32767) t = 32767; else if (t < -32768) t = -32768;
     return t;
@@ -1380,8 +1476,8 @@ brrDecode(v) {
 
   echo26() {
     this.mvOut[0] = this.echoOutput(0); // 左出力 (次クロックで右と一緒に出す)
-    let l = this.echoOut[0] + ((((this.echoIn[0] * this.echoFeedback) >> 7) << 16) >> 16);
-    let r = this.echoOut[1] + ((((this.echoIn[1] * this.echoFeedback) >> 7) << 16) >> 16);
+    let l = this.echoOut[0] + ((((this.echoIn[0] * this.efbS) >> 7) << 16) >> 16);
+    let r = this.echoOut[1] + ((((this.echoIn[1] * this.efbS) >> 7) << 16) >> 16);
     if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
     if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
     this.echoOut[0] = l & ~1;
@@ -1393,7 +1489,11 @@ brrDecode(v) {
     let outr = this.echoOutput(1);
     this.mvOut[0] = 0;
     this.mvOut[1] = 0;
-    if (this.mute) { outl = 0; outr = 0; }
+    const mg = this.muteGain;   // FLGミュートは即ゼロにせずフェード
+    if (mg !== 1) {
+      if (mg === 0) { outl = 0; outr = 0; }
+      else { outl = (outl * mg) | 0; outr = (outr * mg) | 0; }
+    }
     const t = this.qTail;
     this.qL[t] = outl; this.qR[t] = outr;
     this.qTail = (t + 1) & 15;
@@ -1428,7 +1528,29 @@ brrDecode(v) {
     }
   }
 
+  // 1サンプルの最後に: MVOL/EVOL/EFB/ミュートを目標値へ少しだけ近づける
+  slewMain() {
+    const on = this._dcOn = SMOOTH_CONFIG.declick && !SMOOTH_CONFIG.hardwareAccurate;
+    const mt = this.mute ? 0 : 1;
+    if (!on) {
+      this.mvS[0] = this.mvVol[0]; this.mvS[1] = this.mvVol[1];
+      this.evS[0] = this.evVol[0]; this.evS[1] = this.evVol[1];
+      this.efbS = this.echoFeedback; this.muteGain = mt;
+      return;
+    }
+    this.mvS[0] = slewTo(this.mvS[0], this.mvVol[0], PARAM_SLEW);
+    this.mvS[1] = slewTo(this.mvS[1], this.mvVol[1], PARAM_SLEW);
+    this.evS[0] = slewTo(this.evS[0], this.evVol[0], PARAM_SLEW);
+    this.evS[1] = slewTo(this.evS[1], this.evVol[1], PARAM_SLEW);
+    this.efbS = slewTo(this.efbS, this.echoFeedback, PARAM_SLEW);
+    if (this.muteGain !== mt) {
+      const g = this.muteGain + (mt > this.muteGain ? MUTE_STEP : -MUTE_STEP);
+      this.muteGain = (mt > this.muteGain ? g >= mt : g <= mt) ? mt : g;
+    }
+  }
+
   misc30() {
+    this.slewMain();
     if (this.sampleToggle) {
       for (const v of this.voices) { v._keyon = v._keylatch; v._keyoff = v.keyoff; }
     }
@@ -1573,6 +1695,7 @@ brrDecode(v) {
     this._echoAddress = (this.echoPage << 8) & 0xffff;
     this._brrBank = this.brrBank;
     for (const v of this.voices) { v._modulate = v.modulate; v._noise = v.noise; v._echo = v.echo; }
+    this._snapSmoothers();
   }
 }
 // ==== S-DSP CORE END ======================================================
@@ -1581,8 +1704,39 @@ brrDecode(v) {
 // 出力段: hardwareAccurate=true なら DSP の16bit出力をそのまま ±1.0 に正規化するだけ。
 // false のときだけ従来の後処理(ゲイン/DC除去/LPF/リミッタ等)を通す。
 // ----------------------------------------------------------------------------
+// 先読みリミッタ: ゲイン低下を「ピークが来る D サンプル前から」滑らかなスロープで行う。
+// 旧方式(先読みなし・数サンプルで急降下)はゲインの急変がそのままパチパチ音になっていた。
+class LookaheadLimiter {
+  constructor(D, ceil, rel) {
+    this.D = D; this.ceil = ceil; this.rel = rel;
+    this.dl = new Float32Array(D); this.dr = new Float32Array(D);
+    this.g = new Float64Array(D);
+    this.reset();
+  }
+  reset() {
+    this.dl.fill(0); this.dr.fill(0); this.g.fill(1);
+    this.sum = this.D; this.env = 1; this.i = 0;
+  }
+  process(l, r) {
+    const D = this.D, i = this.i;
+    const pk = Math.max(Math.abs(l), Math.abs(r));
+    const req = pk > this.ceil ? this.ceil / pk : 1;
+    const env = req < this.env ? req : this.env + (1 - this.env) * this.rel; // 即下降・ゆっくり回復
+    this.env = env;
+    this.sum += env - this.g[i]; this.g[i] = env;   // 直近Dサンプルの移動平均 = 直線スロープ化
+    this.dl[i] = l; this.dr[i] = r;
+    const j = i + 1 === D ? 0 : i + 1;
+    this.i = j;
+    const gain = this.sum / D;
+    return [this.dl[j] * gain, this.dr[j] * gain];  // 最古のサンプル(D-1サンプル遅延)
+  }
+}
+
 class OutputChain {
   constructor() {
+    this.la = SMOOTH_CONFIG.limiterLookahead > 1
+      ? new LookaheadLimiter(SMOOTH_CONFIG.limiterLookahead | 0, SMOOTH_CONFIG.limiterCeil, SMOOTH_CONFIG.limiterReleaseCoef)
+      : null;
     this.er = new EarlyReflections(SDSP_RATE);
     this.lpfL = new LPF4(LP_CUTOFF_HZ, SDSP_RATE);
     this.lpfR = new LPF4(LP_CUTOFF_HZ, SDSP_RATE);
@@ -1591,6 +1745,7 @@ class OutputChain {
   }
   reset() {
     this.er.reset(); this.lpfL.reset(); this.lpfR.reset(); this.heft.reset();
+    if (this.la) this.la.reset();
     this.dcPrevInL = this.dcPrevOutL = this.dcPrevInR = this.dcPrevOutR = 0;
     this.limEnv = 0; this.limGain = 1;
   }
@@ -1607,6 +1762,10 @@ class OutputChain {
     this.dcPrevInR = outR; this.dcPrevOutR = yr; outR = yr;
     if (SMOOTH_CONFIG.heft) [outL, outR] = this.heft.process(outL, outR);
     outL = this.lpfL.process(outL); outR = this.lpfR.process(outR);
+    if (this.la) {
+      [outL, outR] = this.la.process(outL, outR);
+      return [finalSoftClip(outL), finalSoftClip(outR)];
+    }
     const pk = Math.max(Math.abs(outL), Math.abs(outR));
     this.limEnv = pk > this.limEnv ? pk : this.limEnv * SMOOTH_CONFIG.limiterRelease;
     const target = this.limEnv > SMOOTH_CONFIG.limiterCeil ? SMOOTH_CONFIG.limiterCeil / this.limEnv : 1;
@@ -1770,6 +1929,21 @@ class SPCPlayer {
     this.scopeBuf = Array.from({ length: 9 }, () => new Float32Array(SCOPE_RB));
     this.scopeW = 0;            // 書き込み済みDSPサンプル総数 (単調増加)
     this._scopeMarks = [];      // 再生時刻と scopeW の対応表
+
+    // --- クリックノイズ対策 (出力段の継ぎ目の連続性) ---
+    this._lastL = 0; this._lastR = 0;   // 直前に出力した最後のサンプル
+    const ofN = Math.max(16, Math.round(this.audioCtx.sampleRate * SMOOTH_CONFIG.outDeclickMs / 1000));
+    this._ofN = ofN;
+    this._ofW = new Float32Array(ofN);  // 1 → 0 のコサインスロープ
+    for (let k = 0; k < ofN; k++) this._ofW[k] = 0.5 * (1 + Math.cos(Math.PI * k / ofN));
+    this._ofL = 0; this._ofR = 0; this._ofK = ofN;
+    this._splice = false;               // 次の出力の先頭を直前の値へ繋ぐ
+    this._stopRequested = false;
+    this._stopGuard = null;
+    this._disconnectTimer = null;
+    this._seekJob = null;
+    this._engSamples = 0;               // エンジンが生成済みのDSPサンプル数
+    this._blockMs = this.scriptNode.bufferSize / this.audioCtx.sampleRate * 1000;
   }
 
   /**
@@ -1784,6 +1958,11 @@ class SPCPlayer {
    */
   
   load(buffer) {
+    this._cancelSeek();
+    // 再生中に曲を差し替える場合は、直前の出力値から新しい音へ滑らかに繋ぐ
+    const audible = this.playing && this._connected &&
+      (this.fade > 0 || this._lastL !== 0 || this._lastR !== 0);
+
     // 再生成用にBufferを複製して保存
     if (buffer instanceof ArrayBuffer) {
       this.rawBuffer = buffer.slice(0);
@@ -1799,43 +1978,101 @@ class SPCPlayer {
     this.hL.fill(0); this.hR.fill(0);
     this.fade = 0;
     this.playedSamples = 0;
+    this._engSamples = 0;
+    if (audible) this._splice = true;
     this._resetScope();
     return parsed.meta;
   }
 
+  _cancelSeek() {
+    const job = this._seekJob;
+    if (job) {
+      job.cancelled = true;
+      this._seekJob = null;
+      this.isSeeking = false;
+      job.resolve();
+    }
+  }
+
+  // 次のイベントループへ処理を譲る (UIとオーディオコールバックを止めないため)
+  _yield(fn) {
+    if (typeof MessageChannel !== 'undefined') {
+      if (!this._mc) {
+        this._mc = new MessageChannel();
+        this._mcQ = [];
+        this._mc.port1.onmessage = () => { const f = this._mcQ.shift(); if (f) f(); };
+      }
+      this._mcQ.push(fn);
+      this._mc.port2.postMessage(0);
+    } else {
+      setTimeout(fn, 0);
+    }
+  }
+
   /**
    * 指定した位置（秒）へシーク（好きな場所から再生）
+   * 早送りの計算は数ms単位に分割して行う。旧実装は同期で一気に回していたため、
+   * 長い曲では数秒間メインスレッドが止まり、オーディオが途切れて「ブチッ」となっていた。
+   * シーク中は直前の出力値から無音へ滑らかに落とし、完了後にフェードインで再開する。
    * @param {number} seconds - 再生したい位置（秒）
+   * @returns {Promise<void>} シーク完了で解決
    */
   seek(seconds) {
-    if (!this.rawBuffer || !this.engine.loaded) return;
+    if (!this.rawBuffer || !this.engine.loaded) return Promise.resolve();
 
-    const targetSeconds = Math.max(0, seconds);
-    const targetSamples = Math.floor(targetSeconds * SDSP_SAMPLE_RATE);
+    const target = Math.floor(Math.max(0, seconds) * SDSP_SAMPLE_RATE);
+    this.playedSamples = target;   // 表示上の位置は即座に目標へ
 
-    const wasPlaying = this.playing;
-    this.isSeeking = true;
+    let job = this._seekJob;
+    if (job && target >= job.done) {   // 実行中のシークをそのまま先へ延長
+      job.target = target;
+      return job.promise;
+    }
+    if (job) { job.cancelled = true; job.resolve(); }
 
-    // 1. 初期状態にリセット
-    const parsed = parseSPC(this.rawBuffer);
-    this.engine.loadSPC(parsed);
+    // 前方シークは現在のエンジン状態から続行。後方シークだけ頭から作り直す
+    let done;
+    if (!job && target >= this._engSamples) {
+      done = this._engSamples;
+    } else {
+      this.engine.loadSPC(parseSPC(this.rawBuffer));
+      done = 0;
+    }
+
+    let resolveFn;
+    const promise = new Promise((r) => { resolveFn = r; });
+    job = { target, done, cancelled: false, promise, resolve: resolveFn };
+    this._seekJob = job;
+    this.isSeeking = true;   // _process は直前の値から無音へ滑らかに落とす
+    this._yield(() => this._seekStep(job));
+    return promise;
+  }
+
+  _seekStep(job) {
+    if (job.cancelled) return;
+    const eng = this.engine;
+    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const t0 = now();
+    while (job.done < job.target) {
+      const end = Math.min(job.target, job.done + 1024);
+      while (job.done < end) { eng.renderSample(); job.done++; }
+      if (now() - t0 > 8) break;   // 1スライス ≒ 8ms
+    }
+    if (job.done < job.target) {
+      this._yield(() => this._seekStep(job));
+      return;
+    }
+    // 完了: リサンプラ状態を初期化し、無音(fade=0)から立ち上げる
+    this._engSamples = job.done;
     this.srcPos = 0;
     this.haveSample = false;
     this.hL.fill(0); this.hR.fill(0);
-
-    // 2. 指定位置まで高速レンダリング（音声出力なしでCPU/DSPを進める）
-    for (let i = 0; i < targetSamples; i++) {
-      this.engine.renderSample();
-    }
-
     this._resetScope();
-    this.playedSamples = targetSamples;
+    this.playedSamples = job.done;
+    this.fade = 0;
+    this._seekJob = null;
     this.isSeeking = false;
-
-    // 再生中だった場合は再生状態を復元
-    if (wasPlaying) {
-      this.play();
-    }
+    job.resolve();
   }
 
   getVoiceStates() {
@@ -1895,24 +2132,46 @@ class SPCPlayer {
       this.scriptNode.connect(this.destination);
       this._connected = true;
     }
+    clearTimeout(this._disconnectTimer);
+    clearTimeout(this._stopGuard);
+    this._stopRequested = false;
     this.playing = true;
     this.fadeTarget = 1;
   }
 
   /**
    * 停止 (フェードアウト付き)
+   * フェードはオーディオコールバック(_process)の中で進むので、完了の確定もそこで行う。
+   * 旧実装の setTimeout(80ms) は 1ブロック(8192サンプル ≒ 170ms)より短く、フェードが走る前に
+   * ノードを切断して波形の途中でブツ切りになっていた。
    */
   stop() {
     this.fadeTarget = 0;
-    setTimeout(() => {
-      if (this.fadeTarget === 0) {
-        this.playing = false;
-        if (this._connected) {
-          try { this.scriptNode.disconnect(); } catch (e) {}
-          this._connected = false;
-        }
+    clearTimeout(this._stopGuard);
+    if (!this.playing) { this._scheduleDisconnect(); return; }
+    this._stopRequested = true;
+    // コールバックが回らない場合(サスペンド等)の保険
+    this._stopGuard = setTimeout(() => this._finishStop(true), this._blockMs * 4 + 200);
+  }
+
+  _finishStop(force) {
+    if (!this._stopRequested || this.fadeTarget !== 0) return;
+    if (!force && this.fade !== 0) return;
+    clearTimeout(this._stopGuard);
+    this._stopRequested = false;
+    this.playing = false;
+    this._scheduleDisconnect();
+  }
+
+  // 最後にレンダリングしたブロックが再生し終わるまで待ってから切断する
+  _scheduleDisconnect() {
+    clearTimeout(this._disconnectTimer);
+    this._disconnectTimer = setTimeout(() => {
+      if (!this.playing && this.fadeTarget === 0 && this._connected) {
+        try { this.scriptNode.disconnect(); } catch (e) {}
+        this._connected = false;
       }
-    }, 80);
+    }, this._blockMs * 3 + 50);
   }
 
   _advanceDspSample() {
@@ -1921,6 +2180,7 @@ class SPCPlayer {
     const [l, r] = this.engine.renderSample();
     hL[RS_TAPS - 1] = l; hR[RS_TAPS - 1] = r;
     this.playedSamples++; // 再生サンプル数をカウント
+    this._engSamples++;
 
     // オシロスコープ用に波形を記録 (ボイスはボリューム適用後のL/R平均、満振幅=1.0)
     {
@@ -1968,6 +2228,23 @@ class SPCPlayer {
     }
     return voices;
   }
+  // 出せる音が無いとき: 直前の出力値からコサインで0へ落とす (いきなり0にすると段差=クリックになる)
+  _silence(left, right) {
+    const n = left.length;
+    const sL = this._lastL, sR = this._lastR;
+    if (sL !== 0 || sR !== 0) {
+      const W = this._ofW, N = Math.min(this._ofN, n);
+      for (let i = 0; i < N; i++) { left[i] = sL * W[i]; right[i] = sR * W[i]; }
+      for (let i = N; i < n; i++) { left[i] = 0; right[i] = 0; }
+    } else {
+      left.fill(0);
+      right.fill(0);
+    }
+    this._lastL = 0; this._lastR = 0;
+    this._ofK = this._ofN;
+    this._splice = false;
+  }
+
   _process(e) {
     const output = e.outputBuffer;
     const left = output.getChannelData(0);
@@ -1976,8 +2253,8 @@ class SPCPlayer {
 
     // シーク中や停止中・未読み込み時は無音を出力
     if (!this.playing || !this.engine.loaded || this.isSeeking) {
-      left.fill(0);
-      right.fill(0);
+      this._silence(left, right);
+      if (this._stopRequested) this._finishStop(true);   // シーク中の停止要求など
       return;
     }
 
@@ -1992,6 +2269,13 @@ class SPCPlayer {
     const ratio = this.resampleRatio;
     let fade = this.fade;
     const fadeTarget = this.fadeTarget, fadeStep = this.fadeStep;
+
+    // 継ぎ目補正 (曲の差し替え直後など): 直前の値との差をコサインで減衰させる
+    const W = this._ofW, ofN = this._ofN;
+    let ofK = this._ofK, ofL = this._ofL, ofR = this._ofR;
+    let splice = this._splice;
+    this._splice = false;
+    const lastL = this._lastL, lastR = this._lastR;
 
     for (let i = 0; i < n; i++) {
       while (this.srcPos >= 1.0) {
@@ -2012,13 +2296,27 @@ class SPCPlayer {
         else fade = Math.max(fadeTarget, fade - fadeStep);
       }
 
-      left[i] = l * fade;
-      right[i] = r * fade;
+      let yl = l * fade, yr = r * fade;
+      if (splice) {
+        splice = false;
+        ofL = lastL - yl; ofR = lastR - yr; ofK = 0;
+      }
+      if (ofK < ofN) {
+        const w = W[ofK++];
+        yl += ofL * w; yr += ofR * w;
+      }
+      left[i] = yl;
+      right[i] = yr;
 
       this.srcPos += ratio;
     }
 
     this.fade = fade;
+    this._ofK = ofK; this._ofL = ofL; this._ofR = ofR;
+    this._lastL = left[n - 1]; this._lastR = right[n - 1];
+
+    // フェードアウトが完全に終わったブロックで停止を確定
+    if (this._stopRequested && fade === 0 && fadeTarget === 0) this._finishStop(false);
   }
 }
 

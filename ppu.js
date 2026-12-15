@@ -196,11 +196,12 @@ class ppu {
                 this.oamRot = (value & 0x80) !== 0;
                 this.oamadd = (this.oamReload << 1) & 0x3ff;
                 break;
-            case 0x04: { // OAMDATA
+            case 0x04: { // OAMDATA (実機仕様準拠)
+                if ((this.oamadd & 1) === 0) {
+                    this.oamLatch = value;
+                }
                 if (this.oamadd < 0x200) {
-                    if ((this.oamadd & 1) === 0) {
-                        this.oamLatch = value;
-                    } else {
+                    if ((this.oamadd & 1) === 1) {
                         this.oam[this.oamadd - 1] = this.oamLatch;
                         this.oam[this.oamadd] = value;
                     }
@@ -342,7 +343,9 @@ class ppu {
         if (this.scanline === 225) {
             this.inVblank = true;
             this.nmiPending = true;
-            this.oamadd = (this.oamReload << 1) & 0x3ff;
+            if ((this.inidisp & 0x80) === 0) {
+                this.oamadd = (this.oamReload << 1) & 0x3ff;
+            }
         }
 
         if (this.scanline >= 262) {
