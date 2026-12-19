@@ -141,9 +141,12 @@ class cart {
                 const b = bank & 0x7f;
                 if (this.mapper === 'lorom') {
                     if (half === 1 || b >= 0x40) lin = b << 15;
-                } else if (this.mapper === 'hirom') {
-                    if (half === 1 || (b >= 0x40 && b <= 0x7d)) lin = ((bank & 0x3f) << 16) | (half << 15);
-                } else { // exhirom
+                    } else if(this.mapper === 'hirom') {
+                    if (half === 1 || bank >= 0xc0 || (bank >= 0x40 && bank <= 0x7d)) {
+                    lin = ((bank & 0x3f) << 16) | (half << 15);
+                    }
+                    }
+                    else { // exhirom
                     if (bank >= 0xc0) lin = ((bank - 0xc0) << 16) | (half << 15);
                     else if (bank >= 0x80) { if (half === 1) lin = ((bank - 0x80) << 16) | 0x8000; }
                     else if (bank >= 0x40) { if (bank <= 0x7d) lin = 0x400000 + (((bank - 0x40) << 16) | (half << 15)); }

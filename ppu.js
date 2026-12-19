@@ -129,9 +129,10 @@ class ppu {
                 this.latchedV = this.scanline & 0x01ff;
                 this.stat78 |= 0x40;
                 return undefined;
-            case 0x38: { // RDOAM
-                const val = this.oam[this.oamadd % 0x220];
-                this.oamadd = (this.oamadd + 1) & 0x3ff;
+            case 0x38: {
+                const a = this.oamadd;
+                const val = this.oam[a < 0x200 ? a : 0x200 + (a & 0x1f)];
+                this.oamadd = (a + 1) & 0x3ff;
                 return val;
             }
             case 0x39: {

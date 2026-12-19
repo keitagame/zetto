@@ -5,7 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SNES Emulator Skeleton</title>
     <style>
-        
+        :root { color-scheme: light dark; --bd: #8884; --chg: #e33; --dim: #888; }
+        body { font-family: system-ui, sans-serif; margin: 12px; }
+        .controls { margin-bottom: 8px; }
+        .main { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+        #screen { width: 512px; height: 448px; image-rendering: pixelated; background: #000; border: 1px solid var(--bd); }
+        #status { font: 12px monospace; margin: 6px 0; }
+        #status.error { color: #e33; }
+        .keyguide { font-size: 12px; color: var(--dim); margin-top: 6px; }
+        #debug { flex: 1; min-width: 480px; }
+        .tabs button.on { font-weight: bold; text-decoration: underline; }
+        .pane { display: none; border: 1px solid var(--bd); padding: 6px; margin-top: 4px; }
+        .pane.on { display: block; }
+        .bar { margin-bottom: 4px; font-size: 12px; }
+        .bar input[type=text] { font-family: monospace; }
+        pre { font: 12px/1.35 monospace; margin: 0; overflow-x: auto; }
+        .chg { color: var(--chg); font-weight: bold; }
+        table.t { border-collapse: collapse; font: 12px monospace; }
+        table.t th, table.t td { border: 1px solid var(--bd); padding: 1px 5px; text-align: right; }
+        .scroll { max-height: 280px; overflow: auto; }
+        canvas.pix { image-rendering: pixelated; border: 1px solid var(--bd); display: block; margin-top: 4px; }
     </style>
 </head>
 <body>
@@ -16,14 +35,26 @@
         <button id="btn-reset" disabled>Reset</button>
         <button id="btn-pause" disabled>Pause</button>
         <button id="btn-step" disabled>Step (1 Inst)</button>
+        <label><input type="checkbox" id="auto" checked> デバッグ自動更新</label>
     </div>
 
-    <canvas id="screen" width="256" height="224"></canvas>
-
-    <div id="status">ROMファイル (.sfc / .smc) を選択してください。</div>
-
-    <div class="keyguide">
-        キー割り当て (1P): 十字キー=矢印 / A=X / B=Z / X=S / Y=A / L=Q / R=W / Start=Enter / Select=Shift
+    <div class="main">
+        <div>
+            <canvas id="screen" width="256" height="224"></canvas>
+            <div id="status">ROMファイル (.sfc / .smc) を選択してください。</div>
+            <div class="keyguide">
+                キー割り当て (1P): 十字キー=矢印 / A=X / B=Z / X=S / Y=A / L=Q / R=W / Start=Enter / Select=Shift
+            </div>
+        </div>
+        <div id="debug">
+            <div class="tabs" id="tabs"></div>
+            <div class="pane" id="pane-reg"><pre id="reg-out"></pre></div>
+            <div class="pane" id="pane-wram"></div>
+            <div class="pane" id="pane-vram"></div>
+            <div class="pane" id="pane-cgram"></div>
+            <div class="pane" id="pane-oam"></div>
+            <div class="pane" id="pane-dma"></div>
+        </div>
     </div>
 
     <!-- 各コンポーネントの読み込み -->
@@ -75,6 +106,7 @@
             const y = c.y.toString(16).padStart(4, '0');
             const sp = c.sp.toString(16).padStart(4, '0');
             setStatus(`Running | PC: $${pbr}:${pc} | A:${a} X:${x} Y:${y} SP:${sp} | Mode: ${emulator.cart.isHiROM ? 'HiROM' : 'LoROM'}`);
+            refreshDebug(!isRunning);
         }
 
         // 実機NTSCのフレームレート(60.0988Hz)に合わせて進める。
@@ -121,6 +153,7 @@
                 btnPause.textContent = 'Resume';
                 renderScreen();
                 setStatus(`Stopped: ${err.message}`, true);
+                refreshDebug(true);
                 console.error(err);
             }
         }
@@ -202,6 +235,7 @@
 
         window.addEventListener('keydown', (e) => {
             if (!emulator || !(e.code in KEY_MAP)) return;
+            if (e.target.tagName === 'INPUT' && e.target.type === 'text') return; // アドレス入力中は無視
             e.preventDefault();
             emulator.joypad.setButton(0, KEY_MAP[e.code], true);
         });
@@ -213,9 +247,261 @@
 
         window.addEventListener('keyup', (e) => {
             if (!emulator || !(e.code in KEY_MAP)) return;
+            if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
             e.preventDefault();
             emulator.joypad.setButton(0, KEY_MAP[e.code], false);
         });
+
+        // ==================================================================
+        // デバッグパネル (レジスタ / WRAM / VRAM / CGRAM / OAM / DMA)
+        // ==================================================================
+        const $ = (id) => document.getElementById(id);
+        const hx = (v, n) => (v >>> 0).toString(16).toUpperCase().padStart(n, '0');
+        const getDma = () => emulator.dma || (emulator.bus && emulator.bus.dma);
+
+        // WRAMの配列を探す。見つからなければ bus.read($7E0000+) で読む
+        // (bus.readがオープンバスを更新する実装だと、読むたびに副作用が出ます)
+        // 配列名が違う場合は、ここの候補に追加してください
+        function wramArr() {
+            const b = emulator.bus || {};
+            for (const m of [b.wram, emulator.wram, b.ram, emulator.ram, b.wRam])
+                if (m && m.length >= 0x20000) return m;
+            return null;
+        }
+
+        const VIEWERS = {
+            wram:  { size: 0x20000, w: 1, per: 16, label: 'WRAM',
+                     get: (a) => { const m = wramArr(); return m ? m[a] : (emulator.bus.read(0x7e0000 + a) & 0xff); },
+                     bytes: () => Uint8Array.from({ length: 0x20000 }, (_, i) => VIEWERS.wram.get(i)) },
+            vram:  { size: 0x8000, w: 2, per: 8, label: 'VRAM (ワードアドレス)',
+                     get: (a) => emulator.ppu.vram[a], bytes: () => new Uint8Array(emulator.ppu.vram.buffer.slice(0)) },
+            cgram: { size: 0x100, w: 2, per: 8, label: 'CGRAM',
+                     get: (a) => emulator.ppu.cgram[a], bytes: () => new Uint8Array(emulator.ppu.cgram.buffer.slice(0)) },
+            oam:   { size: 0x220, w: 1, per: 16, label: 'OAM',
+                     get: (a) => emulator.ppu.oam[a], bytes: () => emulator.ppu.oam.slice() },
+        };
+        const ROWS = 20;
+
+        function buildHex(key) {
+            const v = VIEWERS[key];
+            v.addr = 0; v.prev = null; v.prevStart = -1;
+            $('pane-' + key).insertAdjacentHTML('afterbegin',
+                `<div class="bar">${v.label} アドレス(16進) <input type="text" id="ad-${key}" value="0" size="6">
+                 <button data-nav="${key}" data-d="-1">◀</button><button data-nav="${key}" data-d="1">▶</button>
+                 <button data-dl="${key}">.bin保存</button></div><pre id="hex-${key}"></pre>`);
+        }
+
+        function renderHex(key) {
+            const v = VIEWERS[key];
+            const start = Math.max(0, Math.min(v.addr, v.size - 1)) - (v.addr % v.per);
+            const ad = v.size > 0x10000 ? 5 : 4;
+            const cur = [];
+            let out = '';
+            for (let r = 0; r < ROWS; r++) {
+                const base = start + r * v.per;
+                if (base >= v.size) break;
+                let line = hx(base, ad) + ': ', asc = '';
+                for (let c = 0; c < v.per; c++) {
+                    const a = base + c;
+                    if (a >= v.size) { line += ' '.repeat(v.w * 2 + 1); continue; }
+                    const val = v.get(a);
+                    const i = cur.push(val) - 1;
+                    const s = hx(val, v.w * 2);
+                    line += (v.prev && v.prevStart === start && v.prev[i] !== val) ? `<span class="chg">${s}</span> ` : s + ' ';
+                    if (v.w === 1) asc += (val >= 32 && val < 127) ? String.fromCharCode(val).replace('<', '&lt;') : '.';
+                }
+                out += line + (v.w === 1 ? ' ' + asc : '') + '\n';
+            }
+            v.prev = cur; v.prevStart = start;
+            $('hex-' + key).innerHTML = out;
+        }
+
+        // ---- レジスタ ----
+        function renderReg() {
+            const c = emulator.cpu, p = emulator.ppu;
+            let s = '[CPU]\n';
+            for (const k of ['pbr', 'pc', 'a', 'x', 'y', 'sp', 'dp', 'dbr', 'p', 'e'])
+                if (typeof c[k] === 'number') s += `${k.toUpperCase()}:${hx(c[k], k === 'pbr' || k === 'dbr' || k === 'p' ? 2 : 4)} `;
+            s += '\n\n[PPU]\n';
+            for (const k of ['scanline', 'inidisp', 'bgmodeRaw', 'obsel', 'vmain', 'vmadd', 'cgadd', 'oamadd', 'tm', 'ts', 'tmw', 'tsw',
+                             'cgwsel', 'cgadsub', 'setini', 'mosaic', 'm7sel'])
+                s += `${k}:${hx(p[k], 2)} `;
+            s += `\nfix(RGB):${p.fixR},${p.fixG},${p.fixB}\n`;
+            for (const k of ['bgsc', 'bgnba', 'bghofs', 'bgvofs', 'wsel', 'wh'])
+                s += `${k}: ${Array.from(p[k], (x) => hx(x, 2)).join(' ')}\n`;
+            $('reg-out').textContent = s;
+        }
+
+        // ---- CGRAM ----
+        function rgb15(v) {
+            const f = (x) => (x << 3) | (x >> 2);
+            return [f(v & 31), f((v >> 5) & 31), f((v >> 10) & 31)];
+        }
+        function renderCgram() {
+            const cv = $('cg-canvas'), g = cv.getContext('2d');
+            for (let i = 0; i < 256; i++) {
+                const [r, gg, b] = rgb15(emulator.ppu.cgram[i]);
+                g.fillStyle = `rgb(${r},${gg},${b})`;
+                g.fillRect((i & 15) * 20, (i >> 4) * 20, 19, 19);
+            }
+        }
+
+        // ---- OAM ----
+        const DIMS = [[8, 8, 16, 16], [8, 8, 32, 32], [8, 8, 64, 64], [16, 16, 32, 32],
+                      [16, 16, 64, 64], [32, 32, 64, 64], [16, 32, 32, 64], [16, 32, 32, 32]];
+        function renderOamTable() {
+            const p = emulator.ppu, oam = p.oam, d = DIMS[(p.obsel >> 5) & 7];
+            let h = '<table class="t"><tr><th>#</th><th>X</th><th>Y</th><th>tile</th><th>pal</th><th>pri</th><th>H</th><th>V</th><th>tbl</th><th>size</th></tr>';
+            for (let i = 0; i < 128; i++) {
+                const ext = (oam[0x200 + (i >> 2)] >> ((i & 3) << 1)) & 3;
+                let x = oam[i * 4] | ((ext & 1) << 8); if (x >= 256) x -= 512;
+                const a = oam[i * 4 + 3], big = ext & 2;
+                h += `<tr><td>${i}</td><td>${x}</td><td>${oam[i * 4 + 1]}</td><td>${hx(oam[i * 4 + 2], 2)}</td><td>${(a >> 1) & 7}</td><td>${(a >> 4) & 3}</td>` +
+                     `<td>${a & 0x40 ? 'H' : ''}</td><td>${a & 0x80 ? 'V' : ''}</td><td>${a & 1}</td><td>${big ? d[2] + 'x' + d[3] : d[0] + 'x' + d[1]}</td></tr>`;
+            }
+            $('oam-table').innerHTML = h + '</table>';
+        }
+
+        // ---- DMA ----
+        function renderDma() {
+            const d = getDma();
+            if (!d) { $('dma-out').textContent = 'dma オブジェクトが見つかりません (emulator.dma / emulator.bus.dma)'; return; }
+            let h = `<div class="bar">MDMAEN(最後の値):${hx(d.mdmaen, 2)} HDMAEN:${hx(d.hdmaen, 2)}</div>` +
+                '<table class="t"><tr><th>ch</th><th>DMAP</th><th>方向/モード/step/間接</th><th>B-bus</th><th>A1T</th><th>A1B</th><th>DAS</th><th>DASB</th><th>A2A</th><th>NLTR</th></tr>';
+            for (let ch = 0; ch < 8; ch++) {
+                const b = ch << 4, r = d.regs, m = r[b];
+                h += `<tr><td>${ch}</td><td>${hx(m, 2)}</td><td>${m & 0x80 ? 'B→A' : 'A→B'} m${m & 7} s${(m >> 3) & 3}${m & 0x40 ? ' IND' : ''}</td>` +
+                     `<td>21${hx(r[b + 1], 2)}</td><td>${hx(r[b + 2] | (r[b + 3] << 8), 4)}</td><td>${hx(r[b + 4], 2)}</td>` +
+                     `<td>${hx(r[b + 5] | (r[b + 6] << 8), 4)}</td><td>${hx(r[b + 7], 2)}</td><td>${hx(r[b + 8] | (r[b + 9] << 8), 4)}</td><td>${hx(r[b + 10], 2)}</td></tr>`;
+            }
+            $('dma-out').innerHTML = h + '</table>';
+        }
+
+        // ---- タイルビューア (VRAM) ----
+        const BPP_TBL = [[2, 2, 2, 2], [4, 4, 2, 0], [4, 4, 0, 0], [8, 4, 0, 0], [8, 2, 0, 0], [4, 2, 0, 0], [4, 0, 0, 0]];
+        const TS = 3; // 拡大率
+        function renderTiles() {
+            const p = emulator.ppu, vram = p.vram;
+            const base = parseInt($('tv-base').value, 16) || 0;
+            const bpp = +$('tv-bpp').value, first = parseInt($('tv-first').value, 10) || 0;
+            const cgo = parseInt($('tv-cg').value, 16) || 0, gray = $('tv-gray').checked;
+            const wpt = bpp * 4;
+            const cv = $('tv-canvas'), g = cv.getContext('2d');
+            const img = g.createImageData(128, 128), d = img.data;
+            for (let t = 0; t < 256; t++) {
+                const tx = (t & 15) * 8, ty = (t >> 4) * 8;
+                for (let fy = 0; fy < 8; fy++) {
+                    const addr = base + (first + t) * wpt + fy;
+                    const pl = [vram[addr & 0x7fff], vram[(addr + 8) & 0x7fff], vram[(addr + 16) & 0x7fff], vram[(addr + 24) & 0x7fff]];
+                    for (let fx = 0; fx < 8; fx++) {
+                        const bit = 7 - fx;
+                        let ci = ((pl[0] >> bit) & 1) | (((pl[0] >> (bit + 8)) & 1) << 1);
+                        if (bpp >= 4) ci |= (((pl[1] >> bit) & 1) << 2) | (((pl[1] >> (bit + 8)) & 1) << 3);
+                        if (bpp === 8) ci |= (((pl[2] >> bit) & 1) << 4) | (((pl[2] >> (bit + 8)) & 1) << 5) | (((pl[3] >> bit) & 1) << 6) | (((pl[3] >> (bit + 8)) & 1) << 7);
+                        const o = ((ty + fy) * 128 + tx + fx) * 4;
+                        let c;
+                        if (gray) { const v = (ci * 255 / ((1 << bpp) - 1)) | 0; c = [v, v, v]; }
+                        else c = ci === 0 ? [40, 40, 40] : rgb15(p.cgram[(cgo + ci) & 0xff]);
+                        d[o] = c[0]; d[o + 1] = c[1]; d[o + 2] = c[2]; d[o + 3] = 255;
+                    }
+                }
+            }
+            g.putImageData(img, 0, 0);
+        }
+        function tvPreset(kind) {
+            const p = emulator.ppu;
+            if (kind === 'obj0' || kind === 'obj1') {
+                let b = (p.obsel & 7) << 13;
+                if (kind === 'obj1') b += 0x1000 + (((p.obsel >> 3) & 3) << 12);
+                $('tv-base').value = hx(b, 4); $('tv-bpp').value = 4; $('tv-cg').value = '80';
+            } else {
+                const bg = +kind.slice(2) - 1;
+                $('tv-base').value = hx(p.bgnba[bg], 4);
+                $('tv-bpp').value = BPP_TBL[p.bgmode] ? (BPP_TBL[p.bgmode][bg] || 4) : 8;
+                $('tv-cg').value = p.bgmode === 0 ? hx(bg * 32, 2) : '0';
+            }
+            $('tv-first').value = 0;
+            refreshDebug(true);
+        }
+
+        // ---- 組み立て ----
+        const TABS = [['reg', 'レジスタ'], ['wram', 'WRAM'], ['vram', 'VRAM'], ['cgram', 'CGRAM'], ['oam', 'OAM'], ['dma', 'DMA']];
+        let curTab = 'reg', dbgCnt = 0;
+
+        $('tabs').innerHTML = TABS.map(([k, n]) => `<button data-tab="${k}">${n}</button>`).join(' ');
+        for (const k of Object.keys(VIEWERS)) buildHex(k);
+        $('pane-vram').insertAdjacentHTML('beforeend',
+            `<div class="bar" style="margin-top:8px">タイルビューア 先頭ワードアドレス(16進)<input type="text" id="tv-base" value="0" size="5">
+             bpp<select id="tv-bpp"><option>2</option><option selected>4</option><option>8</option></select>
+             開始タイル<input type="text" id="tv-first" value="0" size="4">
+             CGRAM開始(16進)<input type="text" id="tv-cg" value="0" size="3">
+             <label><input type="checkbox" id="tv-gray">グレー表示(パレット無視)</label><br>
+             プリセット: <button data-tv="obj0">OBJ表0</button><button data-tv="obj1">OBJ表1</button>
+             <button data-tv="bg1">BG1</button><button data-tv="bg2">BG2</button><button data-tv="bg3">BG3</button><button data-tv="bg4">BG4</button>
+             <button data-tv="go">更新</button> <span id="tv-info"></span></div>
+             <canvas class="pix" id="tv-canvas" width="128" height="128" style="width:${128 * TS}px;height:${128 * TS}px"></canvas>`);
+        $('pane-cgram').insertAdjacentHTML('beforeend',
+            '<canvas class="pix" id="cg-canvas" width="320" height="320"></canvas><div id="cg-info" class="bar"></div>');
+        $('pane-oam').insertAdjacentHTML('beforeend', '<div class="scroll" id="oam-table" style="margin-top:6px"></div>');
+        $('pane-dma').innerHTML = '<div id="dma-out"></div>';
+
+        function refreshDebug(force) {
+            if (!emulator) return;
+            if (!force && (!$('auto').checked || (isRunning && ++dbgCnt % 10))) return;
+            try {
+                if (curTab === 'reg') renderReg();
+                else if (curTab === 'dma') renderDma();
+                else {
+                    renderHex(curTab);
+                    if (curTab === 'vram') renderTiles();
+                    if (curTab === 'cgram') renderCgram();
+                    if (curTab === 'oam') renderOamTable();
+                }
+            } catch (err) { console.warn('debug panel:', err); }
+        }
+
+        function selectTab(k) {
+            curTab = k;
+            for (const [t] of TABS) {
+                $('pane-' + t).classList.toggle('on', t === k);
+                document.querySelector(`[data-tab="${t}"]`).classList.toggle('on', t === k);
+            }
+            refreshDebug(true);
+        }
+
+        $('debug').addEventListener('click', (e) => {
+            const t = e.target.dataset;
+            if (t.tab) selectTab(t.tab);
+            else if (t.nav && emulator) {
+                const v = VIEWERS[t.nav];
+                v.addr = Math.max(0, Math.min(v.size - 1, v.addr + (+t.d) * ROWS * v.per));
+                $('ad-' + t.nav).value = hx(v.addr, 1);
+                refreshDebug(true);
+            } else if (t.dl && emulator) {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([VIEWERS[t.dl].bytes()]));
+                a.download = t.dl + '.bin'; a.click(); URL.revokeObjectURL(a.href);
+            } else if (t.tv && emulator) {
+                if (t.tv === 'go') refreshDebug(true); else tvPreset(t.tv);
+            }
+        });
+        $('debug').addEventListener('change', (e) => {
+            const m = /^ad-(\w+)$/.exec(e.target.id);
+            if (m) VIEWERS[m[1]].addr = Math.min(VIEWERS[m[1]].size - 1, parseInt(e.target.value, 16) || 0);
+            if (emulator) refreshDebug(true);
+        });
+        $('tv-canvas').addEventListener('mousemove', (e) => {
+            const r = e.target.getBoundingClientRect();
+            const tx = Math.floor((e.clientX - r.left) / (8 * TS)), ty = Math.floor((e.clientY - r.top) / (8 * TS));
+            const t = (parseInt($('tv-first').value, 10) || 0) + ty * 16 + tx, bpp = +$('tv-bpp').value;
+            $('tv-info').textContent = `tile $${hx(t, 3)} / word $${hx((parseInt($('tv-base').value, 16) || 0) + t * bpp * 4, 4)}`;
+        });
+        $('cg-canvas').addEventListener('mousemove', (e) => {
+            const r = e.target.getBoundingClientRect();
+            const i = Math.floor((e.clientY - r.top) / 20) * 16 + Math.floor((e.clientX - r.left) / 20);
+            if (emulator && i >= 0 && i < 256) $('cg-info').textContent = `index $${hx(i, 2)} = $${hx(emulator.ppu.cgram[i], 4)}`;
+        });
+        selectTab('reg');
     </script>
 </body>
 </html>
