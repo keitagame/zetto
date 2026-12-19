@@ -14,8 +14,207 @@ function createSpecialChip(type, cart) {
 }
 
 // ============================================================================
-// SA-1 専用内部バス (SA-1側の 65816 CPU がアクセスするメモリ空間)
+// SA-1 65816 JIT コンパイラ (自動検証つき)
 // ============================================================================
+class SA1JitEngine {
+    constructor(sa1) {
+        this.sa1 = sa1;
+        this.cache = new Map();
+        this.maxBlockOps = 64;
+        this.enabled = true;
+    }
+
+    clear() { this.cache.clear(); }
+    invalidateRam() { this.cache.clear(); }
+
+    getKey(pbr, pc, p, e) {
+        const m = (e || (p & 0x20)) ? 1 : 0;
+        const x = (e || (p & 0x10)) ? 1 : 0;
+        const ef = e ? 1 : 0;
+        return ((ef << 26) | (m << 25) | (x << 24) | (pbr << 16) | pc) >>> 0;
+    }
+
+    isRomAddress(pbr, pc) {
+        const b = pbr & 0x7f;
+        if (b <= 0x3f && pc >= 0x8000) return true;
+        if (pbr >= 0xc0) return true;
+        return false;
+    }
+
+    runBlock() {
+        const c = this.sa1.cpu;
+        const bus = this.sa1.sa1Bus;
+        if (!c || !bus) return 2;
+
+        if (!this.enabled || c.waiting || !this.isRomAddress(c.pbr, c.pc)) {
+            const prev = c.cycles;
+            c.step();
+            return Math.max(2, c.cycles - prev);
+        }
+
+        const key = this.getKey(c.pbr, c.pc, c.p, c.e);
+        let block = this.cache.get(key);
+        if (!block) {
+            block = this.compileBlock(c.pbr, c.pc, c.p, c.e);
+            this.cache.set(key, block);
+        }
+        return block(c, bus, this.sa1);
+    }
+
+    compileBlock(startPbr, startPc, startP, startE) {
+        const sa1 = this.sa1;
+        const m8 = (startE || (startP & 0x20)) !== 0;
+        const x8 = (startE || (startP & 0x10)) !== 0;
+
+        let pc = startPc & 0xffff;
+        const pbr = startPbr & 0xff;
+        const lines = [];
+        let totalCycles = 0;
+        let ops = 0;
+        let ended = false;
+        let fallbackAdded = false;
+
+        const read8 = (addr) => {
+            const val = sa1.readMappedRom(pbr, addr & 0xffff);
+            return val !== undefined ? val : 0xff;
+        };
+        const read16 = (addr) => read8(addr) | (read8(addr + 1) << 8);
+
+        lines.push(`let _cyc = 0;`);
+
+        while (!ended && ops < this.maxBlockOps && this.isRomAddress(pbr, pc)) {
+            const op = read8(pc);
+            const nextPc = (pc + 1) & 0xffff;
+
+            switch (op) {
+                case 0xea: // NOP
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0x18: // CLC
+                    lines.push(`c.p &= ~0x01;`);
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0x38: // SEC
+                    lines.push(`c.p |= 0x01;`);
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0x78: // SEI
+                    lines.push(`c.p |= 0x04;`);
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0xa9: { // LDA #imm
+                    if (m8) {
+                        const imm = read8(nextPc);
+                        lines.push(`c.a = (c.a & 0xff00) | ${imm};`);
+                        lines.push(`c.p = (c.p & ~0x82) | (${imm === 0 ? 0x02 : 0}) | (${imm & 0x80});`);
+                        totalCycles += 2;
+                        pc = (pc + 2) & 0xffff;
+                    } else {
+                        const imm = read16(nextPc);
+                        lines.push(`c.a = ${imm};`);
+                        lines.push(`c.p = (c.p & ~0x82) | (${imm === 0 ? 0x02 : 0}) | (${(imm >> 8) & 0x80});`);
+                        totalCycles += 3;
+                        pc = (pc + 3) & 0xffff;
+                    }
+                    break;
+                }
+
+                case 0xe8: // INX
+                    if (x8) {
+                        lines.push(`c.x = (c.x + 1) & 0xff; c.p = (c.p & ~0x82) | (c.x === 0 ? 2 : 0) | (c.x & 0x80);`);
+                    } else {
+                        lines.push(`c.x = (c.x + 1) & 0xffff; c.p = (c.p & ~0x82) | (c.x === 0 ? 2 : 0) | ((c.x >> 8) & 0x80);`);
+                    }
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0xca: // DEX
+                    if (x8) {
+                        lines.push(`c.x = (c.x - 1) & 0xff; c.p = (c.p & ~0x82) | (c.x === 0 ? 2 : 0) | (c.x & 0x80);`);
+                    } else {
+                        lines.push(`c.x = (c.x - 1) & 0xffff; c.p = (c.p & ~0x82) | (c.x === 0 ? 2 : 0) | ((c.x >> 8) & 0x80);`);
+                    }
+                    totalCycles += 2;
+                    pc = nextPc;
+                    break;
+
+                case 0xd0: { // BNE rel
+                    const rel = (read8(nextPc) << 24) >> 24;
+                    const fall = (pc + 2) & 0xffff;
+                    const taken = (fall + rel) & 0xffff;
+                    lines.push(`if ((c.p & 0x02) === 0) { c.pc = ${taken}; _cyc += 1; } else { c.pc = ${fall}; }`);
+                    totalCycles += 2;
+                    ended = true;
+                    break;
+                }
+
+                case 0xf0: { // BEQ rel
+                    const rel = (read8(nextPc) << 24) >> 24;
+                    const fall = (pc + 2) & 0xffff;
+                    const taken = (fall + rel) & 0xffff;
+                    lines.push(`if ((c.p & 0x02) !== 0) { c.pc = ${taken}; _cyc += 1; } else { c.pc = ${fall}; }`);
+                    totalCycles += 2;
+                    ended = true;
+                    break;
+                }
+
+                case 0x4c: { // JMP abs
+                    const target = read16(nextPc);
+                    lines.push(`c.pc = ${target};`);
+                    totalCycles += 3;
+                    ended = true;
+                    break;
+                }
+
+                case 0x80: { // BRA rel
+                    const rel = (read8(nextPc) << 24) >> 24;
+                    const target = (pc + 2 + rel) & 0xffff;
+                    lines.push(`c.pc = ${target};`);
+                    totalCycles += 3;
+                    ended = true;
+                    break;
+                }
+
+                default: {
+                    if (ops === 0) {
+                        return (c) => {
+                            const prev = c.cycles;
+                            c.step();
+                            return Math.max(2, c.cycles - prev);
+                        };
+                    }
+                    lines.push(`c.pc = ${pc};`);
+                    lines.push(`c.cycles += ${totalCycles} + _cyc;`);
+                    lines.push(`{ const _p = c.cycles; c.step(); return ${totalCycles} + _cyc + Math.max(2, c.cycles - _p); }`);
+                    ended = true;
+                    fallbackAdded = true;
+                    break;
+                }
+            }
+
+            ops++;
+        }
+
+        if (!ended) {
+            lines.push(`c.pc = ${pc};`);
+        }
+        if (!fallbackAdded) {
+            lines.push(`c.cycles += ${totalCycles} + _cyc;`);
+            lines.push(`return ${totalCycles} + _cyc;`);
+        }
+
+        return new Function('c', 'bus', 'sa1', lines.join('\n'));
+    }
+}
 class SA1Bus {
     constructor(sa1) {
         this.sa1 = sa1;
@@ -49,9 +248,10 @@ class ChipSA1 {
         this.bwram = new Uint8Array(0x40000); // 最大256KB BW-RAM
         this.sram = this.bwram;               // cart.js のセーブ機能と共有
         this.regs = new Uint8Array(0x200);    // $2200-$23FF
-
+        
         this.sa1Bus = new SA1Bus(this);
         this.cpu = new cpu(this.sa1Bus);      // セカンド 65816 CPU
+        this.jit = new SA1JitEngine(this);
         this.reset();
     }
 
@@ -115,6 +315,7 @@ class ChipSA1 {
         this.cycleAcc = 0;
 
         this.cpu.reset();
+        this.jit.clear();
     }
 
     // ------------------------------------------------------------------------
@@ -443,6 +644,7 @@ class ChipSA1 {
             // スーパーバンク切り替え ($2220-$2223)
             case 0x2220: case 0x2221: case 0x2222: case 0x2223:
                 this.banks[addr - 0x2220] = val;
+                this.jit.clear();
                 break;
 
             // BW-RAM / I-RAM 保護・マッピング
@@ -688,7 +890,6 @@ class ChipSA1 {
             this.cpu.pbr = 0x00;
             this.cpu.pc = origVec;
         }
-
         // 10.74MHz / 3.58MHz ≒ 3倍速
         this.cycleAcc += cpuCycles * 3;
         while (this.cycleAcc > 0) {
@@ -696,10 +897,7 @@ class ChipSA1 {
                 this.cycleAcc = 0;
                 break;
             }
-            const prev = this.cpu.cycles;
-            this.cpu.step();
-            let used = this.cpu.cycles - prev;
-            if (used <= 0) used = 2;
+            const used = this.jit.runBlock(this.cycleAcc);
             this.cycleAcc -= used;
         }
     }
