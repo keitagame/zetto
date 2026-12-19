@@ -298,7 +298,7 @@
       <b class="sh l" data-b="L">L</b><b class="sh r" data-b="R">R</b>
       <div id="ss"><b data-b="SELECT">Select</b><b data-b="START">Start</b></div>
     </div>
-    <input type="file" id="file" accept=".sfc,.smc,.bin" hidden />
+    <input type="file" id="file" hidden />
     <script src="chips.js"></script>
     <!-- 各コンポーネントの読み込み -->
     <script src="cart.js"></script>
@@ -309,10 +309,14 @@
     <script src="joypad.js"></script>
     <script src="bus.js"></script>
     <script src="cpu.js"></script>
+    <script src="cloudsave.js"></script>
+    <script src="retroachievements.js"></script>
     <script src="sfc.js"></script>
-
+    
     <!-- UI・描画・入力バインディング -->
     <script>
+      
+
       (function () {
         "use strict";
         var $ = function (i) {
@@ -372,7 +376,28 @@
           14: MASK.LEFT,
           15: MASK.RIGHT,
         };
+        var cloudSave = new CloudSaveManager({
+          endpoint: "https://keitagames.com/cloudsave.cgi",
+          token: "12345",
+          onStatus: function (msg) { toast(msg); }
+        });
 
+        var raClient = new RetroAchievementsClient({
+          apiBase: "https://retroachievements.org/dorequest.php",
+          onNotify: function (msg) { toast(msg); }
+        });
+
+
+        setInterval(function () {
+          if (emulator && emulator.cart) emulator.cart.flushSram();
+        }, 5000);
+
+        window.addEventListener("beforeunload", function () {
+          if (emulator && emulator.cart) {
+            emulator.cart.flushSram();
+          if (cloudSave.enabled) cloudSave.push(emulator.cart);
+          }
+        });
         var emulator = null,
           romName = "",
           running = false,
@@ -445,7 +470,7 @@
             
             //while (acc >= FRAME && n < 3) {
               syncJoypad();
-              emulator.stepFrame();
+              emulator.stepFrame();raClient.tick(emulator);
               acc -= FRAME;
               n++;
             //}
@@ -466,6 +491,18 @@
             var buffer = await file.arrayBuffer();
             emulator = new sfc(buffer);
             emulator.reset();
+            // クラウドセーブ連携
+emulator.cart.onSramFlush = function (cart) {
+    cloudSave.schedulePush(cart);
+};
+cloudSave.pull(emulator.cart);
+
+// RetroAchievements 連携（MD5ハッシュ計算後に raClient.loadGame() を呼ぶ）
+// ※ md5() ライブラリ（spark-md5 等）を導入して rom をハッシュ化します
+if (raClient.isLoggedIn && typeof window.computeRomMd5 === "function") {
+    var md5Hex = window.computeRomMd5(emulator.cart.rom);
+    raClient.loadGame(emulator.cart.rom, md5Hex);
+}
             if (emulator.apu) emulator.apu.startAudio();
 
             romName = file.name.replace(/\.[^.]+$/, "");

@@ -227,7 +227,7 @@ class cart {
         } catch (e) { /* ストレージ不可・破損は無視 */ }
     }
 
-    
+    // cart.js の flushSram() を以下に置き換え
     flushSram() {
         if (!this.hasSram || !this.sramDirty) return;
         try {
@@ -236,7 +236,11 @@ class cart {
                 bin += String.fromCharCode.apply(null, this.sram.subarray(i, i + 0x2000));
             }
             localStorage.setItem(this.saveKey, btoa(bin));
+            localStorage.setItem(this.saveKey + ':ts', String(Date.now()));
             this.sramDirty = false;
+        if (typeof this.onSramFlush === 'function') {
+            this.onSramFlush(this);
+        }
         } catch (e) { }
     }
 }
