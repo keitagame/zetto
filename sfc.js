@@ -11,6 +11,8 @@ class sfc{
         this.dma = new dma(this.bus);
         this.joypad = new joypad();
         this.cart = new cart(romBuffer);
+        // constructor と reset() に追加
+        this.nmiDelay = 0;
         this.bus.connect({
             cart: this.cart, ppu: this.ppu, apu: this.apu,
             dma: this.dma, joypad: this.joypad
@@ -54,6 +56,7 @@ class sfc{
             } else {
                 const prev = this.cpu.cycles;
                 this.cpu.step();
+                if (this.nmiDelay > 0 && --this.nmiDelay === 0 && bus.nmiEnabled) this.cpu.nmi();
                 delta = this.cpu.cycles - prev;
                 if (delta <= 0) delta = 1;
             }
@@ -87,7 +90,7 @@ class sfc{
         if (ppu.nmiPending) {
             ppu.nmiPending = false;
             bus.onVblankStart();
-            if (bus.nmiEnabled) this.cpu.nmi();
+            if (bus.nmiEnabled) this.nmiDelay = 2; 
             if (bus.autoJoypadEnabled) this.joypad.autoRead();
         }
 
