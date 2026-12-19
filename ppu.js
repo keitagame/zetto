@@ -83,10 +83,23 @@ class ppu {
         this.ophctHigh = false;
         this.opvctHigh = false;
         this.stat78 = 0x01;
+        this.isPal = false;
+        this.maxScanlines = 262; 
+        this.scanline = 0;
+        this.hDot = 0;
+        
         this.inVblank = false;
         this.nmiPending = false;
     }
-
+    setRegion(isPal) {
+        this.isPal = !!isPal;
+        this.maxScanlines = this.isPal ? 312 : 262;
+        if (this.isPal) {
+            this.stat78 |= 0x10;  // bit4 = 1 (PAL)
+        } else {
+            this.stat78 &= ~0x10; // bit4 = 0 (NTSC)
+        }
+    }
     reset() {
         this.vram.fill(0);
         this.cgram.fill(0);
@@ -349,7 +362,7 @@ class ppu {
             }
         }
 
-        if (this.scanline >= 262) {
+        if (this.scanline >= this.maxScanlines) {
             this.scanline = 0;
             this.inVblank = false;
             this.nmiPending = false;

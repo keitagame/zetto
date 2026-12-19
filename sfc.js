@@ -21,6 +21,9 @@ class sfc{
         this.lineCarry = 0;
     }
     reset() {
+        const country = this.cart.rom[this.cart.headerOffset + 0x19];
+        const isPal = country >= 0x02 && country <= 0x0d;
+        this.ppu.setRegion(isPal);
         this.masterCycles = 0;
         this.lineCarry = 0;
         this.cart.reset();
