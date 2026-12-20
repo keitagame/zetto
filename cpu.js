@@ -30,7 +30,17 @@ class cpu {
         const high = this.bus.read(0x00fffd);
         this.pc = (high << 8) | low;
     }
+    // バンク内ラップ（abs, (dp), (dp,X), (dp),Y, (sr,S),Y 用）
+    readBank16(bank, offset) {
+        const low = this.bus.read((bank << 16) | (offset & 0xffff));
+        const high = this.bus.read((bank << 16) | ((offset + 1) & 0xffff));
+        return (high << 8) | low;
+    }
 
+    writeBank16(bank, offset, val) {
+        this.bus.write((bank << 16) | (offset & 0xffff), val & 0xff);
+        this.bus.write((bank << 16) | ((offset + 1) & 0xffff), (val >> 8) & 0xff);
+    }
     fetch8() {
         const addr = (this.pbr << 16) | this.pc;
         const val = this.bus.read(addr);
@@ -78,7 +88,7 @@ class cpu {
         const high = this.fetch8();
         return (high << 16) | (mid << 8) | low;
     }
-
+    
     read16(addr) {
         const low = this.bus.read(addr);
         const high = this.bus.read((addr + 1) & 0xffffff);
@@ -89,6 +99,21 @@ class cpu {
         this.bus.write(addr, val & 0xff);
         this.bus.write((addr + 1) & 0xffffff, (val >> 8) & 0xff);
     }
+    /*
+    read16(addr) {
+        const bank = (addr >>> 16) & 0xff;
+        const offset = addr & 0xffff;
+        const low = this.bus.read((bank << 16) | offset);
+        const high = this.bus.read((bank << 16) | ((offset + 1) & 0xffff));
+        return (high << 8) | low;
+    }
+
+    write16(addr, val) {
+        const bank = (addr >>> 16) & 0xff;
+        const offset = addr & 0xffff;
+        this.bus.write((bank << 16) | offset, val & 0xff);
+        this.bus.write((bank << 16) | ((offset + 1) & 0xffff), (val >> 8) & 0xff);
+    }*/
 
     push8(val) {
         this.bus.write(0x000000 | this.sp, val & 0xff);
@@ -305,7 +330,7 @@ class cpu {
     addrDpIndY() {
         return (this.addrDpInd() + this.y) & 0xffffff;
     }
-
+    
     addrDpXInd() {
         const off = (this.fetch8() + this.x) & 0xff;
         const dpAddr = (this.e && (this.dp & 0xff) === 0)
@@ -421,7 +446,7 @@ class cpu {
         this.setFlag(0x01, c === 1);
         return r;
     }
-
+    /*
     sbcDec(a, v, nib) {
         v = (~v) & ((1 << (nib * 4)) - 1);
         let c = this.p & 1, r = 0;
@@ -443,7 +468,30 @@ class cpu {
         this.setFlag(0x01, c === 1);
         return r;
     }
-
+    */
+    sbcDec(a, v, nib) {
+        const mask = (1 << (nib * 4)) - 1;
+        v = (~v) & mask;
+        let c = this.p & 1;
+        let r = 0;
+        for (let i = 0; i < nib; i++) {
+            const sh = i * 4;
+            let n = ((a >> sh) & 0x0f) + ((v >> sh) & 0x0f) + c;
+            if (i === nib - 1) {
+                const pre = r | ((n & 0x0f) << sh);
+                this.setFlag(0x40, (~(a ^ v) & (a ^ pre) & (1 << (nib * 4 - 1))) !== 0);
+            }
+            if (n <= 0x0f) {
+                n -= 6;
+                c = 0;
+            } else {
+                c = 1;
+            }
+            r |= (n & 0x0f) << sh;
+        }
+        this.setFlag(0x01, c === 1);
+        return r & mask;
+    }
     opAdc(val) {
         const c = (this.p & 0x01) ? 1 : 0;
         const dec = (this.p & 0x08) !== 0;
@@ -516,15 +564,15 @@ class cpu {
     readMemXY(addr) {
         return this.is8BitXY ? this.bus.read(addr) : this.read16(addr);
     }
-    // ==========================================
-    // 追加アドレッシングモード（間接X / インデックス / ロング間接）
-    // ==========================================
+    
     addrDpXInd() {
         const dpAddr = (this.dp + this.fetch8() + this.x) & 0xffff;
         const low = this.bus.read(dpAddr);
+        
         const high = this.bus.read((dpAddr + 1) & 0xffff);
         return (this.dbr << 16) | (high << 8) | low;
     }
+    
 
     // ==========================================
     // メモリ上のビットシフト・テスト＆リセット/セットヘルパー
@@ -1387,10 +1435,7 @@ class cpu {
                 this.cycles += 7;
                 break;
             }
-            case 0x78: // SEI
-                this.p |= 0x04;
-                this.cycles += 2;
-                break;
+            
             default:
                 throw new Error(
                     `Unimplemented opcode: 0x${opcode.toString(16).padStart(2, '0')} at $${this.pbr.toString(16)}:${((this.pc - 1) & 0xffff).toString(16)}`
