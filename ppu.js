@@ -199,7 +199,9 @@ class ppu {
 
     write(reg, value) {
         switch (reg) {
-            case 0x00: this.inidisp = value; break;
+            case 0x00: 
+            
+            this.inidisp = value; break;
             case 0x01: this.obsel = value; break;
             case 0x02: // OAMADDL
                 this.oamReload = (this.oamReload & 0x0100) | value;
@@ -440,9 +442,11 @@ class ppu {
 
     renderLine(y) {
         const fb = this.frameBuffer;
+        
         const brightness = this.inidisp & 0x0f;
 
         if ((this.inidisp & 0x80) !== 0 || brightness === 0) {
+            
             for (let x = 0; x < 256; x++) {
                 const idx = (y * 256 + x) * 4;
                 fb[idx] = 0; fb[idx + 1] = 0; fb[idx + 2] = 0; fb[idx + 3] = 255;

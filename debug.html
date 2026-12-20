@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SNES Emulator Skeleton</title>
     <style>
-        :root { color-scheme: light dark; --bd: #8884; --chg: #e33; --dim: #888; }
-        body { font-family: system-ui, sans-serif; margin: 12px; }
+        :root { color-scheme: light dark; --bd: #000; --chg: #e33; --dim: #888; }
+        body { font-family: system-ui, sans-serif; margin: 12px; background:black;}
         .controls { margin-bottom: 8px; }
         .main { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
         #screen { width: 512px; height: 448px; image-rendering: pixelated; background: #000; border: 1px solid var(--bd); }
@@ -447,7 +447,7 @@
 
         function refreshDebug(force) {
             if (!emulator) return;
-            if (!force && (!$('auto').checked || (isRunning && ++dbgCnt % 10))) return;
+            if (!force && (!$('auto').checked || (isRunning && ++dbgCnt % 1))) return;
             try {
                 if (curTab === 'reg') renderReg();
                 else if (curTab === 'dma') renderDma();

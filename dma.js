@@ -115,7 +115,6 @@ class dma {
         }
         return c || 1;
     }
-
     initHdma() {
         this.hdmaActive.fill(0);
         this.hdmaDoTransfer.fill(0);
@@ -124,11 +123,37 @@ class dma {
             if ((this.hdmaen & (1 << ch)) === 0) continue;
 
             const base = ch << 4;
-            const a1t = this.regs[base + 0x02] | (this.regs[base + 0x03] << 8);
-            this.regs[base + 0x08] = a1t & 0xff;        // A2A (テーブル現在アドレス)
-            this.regs[base + 0x09] = (a1t >> 8) & 0xff;
-            this.regs[base + 0x0a] = 0x00;              // NLTR (残りライン数)
+            let a2a = this.regs[base + 0x02] | (this.regs[base + 0x03] << 8);
+            const a1b = this.regs[base + 0x04];
+            const dmap = this.regs[base + 0x00];
+            const isIndirect = (dmap & 0x40) !== 0;
+
+            // 最初のラインカウント(NLTR)を読み込む
+            const nltr = this.bus.read((a1b << 16) | a2a);
+            a2a = (a2a + 1) & 0xffff;
+
+            if (nltr === 0) {
+                this.hdmaActive[ch] = 0;
+                this.regs[base + 0x08] = a2a & 0xff;
+                this.regs[base + 0x09] = (a2a >> 8) & 0xff;
+                this.regs[base + 0x0a] = 0x00;
+                continue;
+            }
+
+            if (isIndirect) {
+                const dasL = this.bus.read((a1b << 16) | a2a);
+                a2a = (a2a + 1) & 0xffff;
+                const dasH = this.bus.read((a1b << 16) | a2a);
+                a2a = (a2a + 1) & 0xffff;
+                this.regs[base + 0x05] = dasL;
+                this.regs[base + 0x06] = dasH;
+            }
+
+            this.regs[base + 0x08] = a2a & 0xff;
+            this.regs[base + 0x09] = (a2a >> 8) & 0xff;
+            this.regs[base + 0x0a] = nltr;
             this.hdmaActive[ch] = 1;
+            this.hdmaDoTransfer[ch] = 1;
         }
     }
 
@@ -147,24 +172,7 @@ class dma {
             const isIndirect = (dmap & 0x40) !== 0;
             const pat = this.getTransferPattern(dmap);
 
-            if ((nltr & 0x7f) === 0) {
-                nltr = this.bus.read((a1b << 16) | a2a);
-                a2a = (a2a + 1) & 0xffff;
-                if (nltr === 0) {
-                    this.hdmaActive[ch] = 0;
-                    continue;
-                }
-                if (isIndirect) {
-                    const dasL = this.bus.read((a1b << 16) | a2a);
-                    a2a = (a2a + 1) & 0xffff;
-                    const dasH = this.bus.read((a1b << 16) | a2a);
-                    a2a = (a2a + 1) & 0xffff;
-                    this.regs[base + 0x05] = dasL;
-                    this.regs[base + 0x06] = dasH;
-                }
-                this.hdmaDoTransfer[ch] = 1;
-            }
-
+            // 1. 転送フラグが立っていれば先に転送する
             if (this.hdmaDoTransfer[ch]) {
                 const srcBank = isIndirect ? this.regs[base + 0x07] : a1b;
                 let srcAddr = isIndirect
@@ -185,8 +193,38 @@ class dma {
                 }
             }
 
-            nltr = (nltr & 0x80) | (((nltr & 0x7f) - 1) & 0x7f);
-            this.hdmaDoTransfer[ch] = (nltr & 0x80) !== 0 ? 1 : 0;
+            
+            const isRepeat = (nltr > 0x80);
+            let count = (nltr & 0x7f);
+            if (nltr === 0x80) count = 128;
+
+            count--;
+
+            // 3. カウントが0になったら次のテーブルエントリを読む
+            if (count === 0) {
+                nltr = this.bus.read((a1b << 16) | a2a);
+                a2a = (a2a + 1) & 0xffff;
+                if (nltr === 0) {
+                    this.hdmaActive[ch] = 0;
+                    this.hdmaDoTransfer[ch] = 0;
+                    this.regs[base + 0x08] = a2a & 0xff;
+                    this.regs[base + 0x09] = (a2a >> 8) & 0xff;
+                    this.regs[base + 0x0a] = 0x00;
+                    continue;
+                }
+                if (isIndirect) {
+                    const dasL = this.bus.read((a1b << 16) | a2a);
+                    a2a = (a2a + 1) & 0xffff;
+                    const dasH = this.bus.read((a1b << 16) | a2a);
+                    a2a = (a2a + 1) & 0xffff;
+                    this.regs[base + 0x05] = dasL;
+                    this.regs[base + 0x06] = dasH;
+                }
+                this.hdmaDoTransfer[ch] = 1;
+            } else {
+                nltr = (isRepeat ? 0x80 : 0x00) | (count & 0x7f);
+                this.hdmaDoTransfer[ch] = isRepeat ? 1 : 0;
+            }
 
             this.regs[base + 0x08] = a2a & 0xff;
             this.regs[base + 0x09] = (a2a >> 8) & 0xff;

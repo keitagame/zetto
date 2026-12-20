@@ -41,13 +41,15 @@ class sfc{
     }
     stepScanline() {
         const ppu = this.ppu, bus = this.bus;
-        
+        const line = ppu.scanline;
         if (ppu.scanline === 0) {
             bus.onVblankEnd();
             this.dma.initHdma();
         }
 
-        
+        if (line >= 1 && line <= 224) {
+            //ppu.renderLine(line - 1);
+        }
         let lineCycles = this.lineCarry;
         let prevDot = -1;
         ppu.hDot = 0;
@@ -82,14 +84,17 @@ class sfc{
             }
         }
         this.lineCarry = lineCycles - CYCLES_PER_LINE;
-
-        
-        if (ppu.scanline >= 1 && ppu.scanline <= 224) {
+        if (line >= 1 && line <= 224) {
             this.dma.stepHdma();
         }
 
+        // ★ 4. 最後に scanline を進めて VBlank / フレーム終了を判定する
         const frameDone = ppu.stepScanline();
+        
+        
 
+        
+        
         if (ppu.nmiPending) {
             ppu.nmiPending = false;
             bus.onVblankStart();
